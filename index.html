@@ -57,7 +57,7 @@ footer{font-size:11px;color:var(--grau);padding:4px 16px;border-top:1px solid va
 </style>
 </head>
 <body>
-<header><b>FML-<span>CityModel</span></b><small>Stadtmodell aus OpenStreetMap für den 3D-Druck · v0.1.2</small></header>
+<header><b>FML-<span>CityModel</span></b><small>Stadtmodell aus OpenStreetMap für den 3D-Druck · v0.1.3</small></header>
 <main>
 <aside>
   <h2>Ort suchen</h2>
@@ -100,7 +100,7 @@ footer{font-size:11px;color:var(--grau);padding:4px 16px;border-top:1px solid va
   <div id="vorschau"></div>
 </section>
 </main>
-<footer>Kartendaten © OpenStreetMap-Mitwirkende (ODbL) · Kartenbild © CARTO · Suche: Nominatim / Photon · Gebäudedaten: Overpass API</footer>
+<footer>Kartendaten © OpenStreetMap-Mitwirkende (ODbL) · Suche: Nominatim / Photon · Gebäudedaten: Overpass API</footer>
 
 <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
 <script type="importmap">
@@ -146,9 +146,8 @@ $('vorlagen').innerHTML = VORLAGEN.map((v,i)=>`<button data-i="${i}">${v[0]}</bu
 
 /* ---------- Karte ---------- */
 const karte = L.map('karte', { zoomControl:true }).setView([53.5511, 9.9937], 15);
-L.tileLayer('https://{s}.basemaps.cartocdn.com/rastertiles/voyager/{z}/{x}/{y}{r}.png', {
-  subdomains:'abcd', maxZoom:19,
-  attribution:'© OpenStreetMap-Mitwirkende © CARTO'
+L.tileLayer('https://tile.openstreetmap.org/{z}/{x}/{y}.png', {
+  maxZoom:19, attribution:'© OpenStreetMap-Mitwirkende'
 }).addTo(karte);
 const rahmen = L.polygon([], { color:'#d81e1e', weight:2, fillOpacity:0.06 }).addTo(karte);
 
