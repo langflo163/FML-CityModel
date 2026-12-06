@@ -57,7 +57,7 @@ footer{font-size:11px;color:var(--grau);padding:4px 16px;border-top:1px solid va
 </style>
 </head>
 <body>
-<header><b>FML-<span>CityModel</span></b><small>Stadtmodell aus OpenStreetMap für den 3D-Druck · v0.1.1</small></header>
+<header><b>FML-<span>CityModel</span></b><small>Stadtmodell aus OpenStreetMap für den 3D-Druck · v0.1.2</small></header>
 <main>
 <aside>
   <h2>Ort suchen</h2>
@@ -137,8 +137,8 @@ const VORLAGEN = [
   ['Allianz Arena','Allianz Arena, München',800],
   ['Signal Iduna Park','Signal Iduna Park, Dortmund',700],
   ['Hockenheimring','Hockenheimring',2500],
-  ['Nürburgring GP','Nürburgring Grand-Prix-Strecke',3500],
-  ['Sachsenring','Sachsenring, Hohenstein-Ernstthal',2500],
+  ['Nürburgring','Nürburgring',3500],
+  ['Sachsenring','Sachsenring',2500],
   ['Brandenburger Tor','Brandenburger Tor, Berlin',800],
   ['Kölner Dom','Kölner Dom',700],
 ];
@@ -194,26 +194,34 @@ document.querySelector('.tabs').addEventListener('click', e => { const b=e.targe
 function status(text, fehler=false) { $('status').textContent = text; $('status').classList.toggle('fehler', fehler); }
 
 /* ---------- Suche ---------- */
+async function nominatim(q) {
+  const r = await fetch('https://nominatim.openstreetmap.org/search?format=jsonv2&limit=8&accept-language=de&q=' + encodeURIComponent(q));
+  if (!r.ok) throw new Error('HTTP ' + r.status);
+  const d = await r.json();
+  return d.map(x => ({ name:x.display_name, lat:+x.lat, lon:+x.lon,
+    bbox: x.boundingbox ? { s:+x.boundingbox[0], n:+x.boundingbox[1], w:+x.boundingbox[2], e:+x.boundingbox[3] } : null }));
+}
+async function photon(q) {
+  const r = await fetch('https://photon.komoot.io/api/?limit=8&lang=de&q=' + encodeURIComponent(q));
+  if (!r.ok) throw new Error('HTTP ' + r.status);
+  const d = await r.json();
+  return d.features.map(f => {
+    const p = f.properties, [lon, lat] = f.geometry.coordinates;
+    const name = [p.name, p.street, p.city, p.country].filter(Boolean).join(', ');
+    const ex = p.extent; // [minLon, maxLat, maxLon, minLat]
+    return { name, lat, lon, bbox: ex ? { w:ex[0], n:ex[1], e:ex[2], s:ex[3] } : null };
+  });
+}
+// Nominatim zuerst; bei Fehler oder 0 Treffern Photon (findet auch ungenaue Begriffe)
 async function suchen(q) {
   q = q.trim(); if (!q) return [];
-  try {
-    const r = await fetch('https://nominatim.openstreetmap.org/search?format=jsonv2&limit=8&accept-language=de&q=' + encodeURIComponent(q));
-    if (!r.ok) throw new Error('HTTP ' + r.status);
-    const d = await r.json();
-    return d.map(x => ({ name:x.display_name, lat:+x.lat, lon:+x.lon,
-      bbox: x.boundingbox ? { s:+x.boundingbox[0], n:+x.boundingbox[1], w:+x.boundingbox[2], e:+x.boundingbox[3] } : null }));
-  } catch (err) {
-    // Ersatz: Photon (Komoot)
-    const r = await fetch('https://photon.komoot.io/api/?limit=8&lang=de&q=' + encodeURIComponent(q));
-    if (!r.ok) throw new Error('Suche nicht erreichbar (HTTP ' + r.status + ')');
-    const d = await r.json();
-    return d.features.map(f => {
-      const p = f.properties, [lon, lat] = f.geometry.coordinates;
-      const name = [p.name, p.street, p.city, p.country].filter(Boolean).join(', ');
-      const ex = p.extent; // [minLon, maxLat, maxLon, minLat]
-      return { name, lat, lon, bbox: ex ? { w:ex[0], n:ex[1], e:ex[2], s:ex[3] } : null };
-    });
+  let fehler = null;
+  for (const dienst of [nominatim, photon]) {
+    try { const t = await dienst(q); if (t.length) return t; }
+    catch (err) { fehler = err; }
   }
+  if (fehler) throw new Error('Suche nicht erreichbar (' + fehler.message + ')');
+  return [];
 }
 
 function geheZu(t, festeGroesse) {
@@ -234,7 +242,7 @@ async function sucheStarten(q, festeGroesse, ersterTreffer) {
   status('Suche „' + q + '“ …');
   try {
     const t = await suchen(q);
-    if (!t.length) { status('Nichts gefunden für „' + q + '“.', true); $('treffer').innerHTML=''; return; }
+    if (!t.length) { status('Nichts gefunden für „' + q + '“ – anderen Begriff versuchen (z. B. nur den Namen).', true); $('treffer').innerHTML=''; return; }
     if (ersterTreffer) { geheZu(t[0], festeGroesse); $('treffer').innerHTML=''; status('Gefunden: ' + t[0].name); return; }
     const ul = $('treffer'); ul.innerHTML = '';
     t.forEach(x => { const li = document.createElement('li'); li.textContent = x.name; li.onclick = () => { geheZu(x); status('Gewählt: ' + x.name); }; ul.appendChild(li); });
