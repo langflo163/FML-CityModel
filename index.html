@@ -37,6 +37,9 @@ button:disabled{opacity:.45;cursor:default}
 #treffer{list-style:none;margin:6px 0 0;padding:0;max-height:180px;overflow-y:auto}
 #treffer li{padding:6px 8px;border-bottom:1px solid var(--linie);cursor:pointer;font-size:13px}
 #treffer li:hover{background:var(--hell)}
+.dateiknopf .knopf{display:flex;align-items:center;justify-content:center;border:1px solid var(--schwarz);min-height:40px;padding:8px 12px;cursor:pointer;color:var(--schwarz);width:100%}
+.dateiknopf{flex:1}.dateiknopf .knopf:hover{background:var(--hell)}
+.hinweis a{color:var(--rot)}
 .ebene{display:grid;grid-template-columns:22px 1fr 44px;align-items:center;gap:6px;margin:4px 0}
 .hinweis{font-size:12px;color:var(--grau);margin:4px 0}
 #status{font-size:13px;margin-top:10px;padding:8px;background:var(--hell);white-space:pre-line;min-height:38px}
@@ -57,7 +60,7 @@ footer{font-size:11px;color:var(--grau);padding:4px 16px;border-top:1px solid va
 </style>
 </head>
 <body>
-<header><b>FML-<span>CityModel</span></b><small>Stadtmodell aus OpenStreetMap für den 3D-Druck · v0.2.0</small></header>
+<header><b>FML-<span>CityModel</span></b><small>Stadtmodell aus OpenStreetMap für den 3D-Druck · v0.3.0</small></header>
 <main>
 <aside>
   <h2>Ort suchen</h2>
@@ -88,6 +91,11 @@ footer{font-size:11px;color:var(--grau);padding:4px 16px;border-top:1px solid va
   <label><span>Gelände-Überhöhung (×)</span><input type="number" id="gUeb" value="1.5" min="0.5" max="10" step="0.25"></label>
   <label><span>Raster (Zellen je Seite)</span><input type="number" id="raster" value="120" min="40" max="250" step="10"></label>
   <div class="hinweis">Höhendaten: Mapterhorn, Ersatz AWS Terrain Tiles. Mehr Zellen = feineres Gelände, größere Datei.</div>
+
+  <h2>Amtliche 3D-Gebäude (LoD2)</h2>
+  <div class="hinweis">Genaue Dächer aus Laserscan-Messung. Datei (CityGML, .gml/.xml oder .zip) für deinen Ort laden, z. B. Baden-Württemberg: <a href="https://opendata.lgl-bw.de" target="_blank" rel="noopener">opendata.lgl-bw.de</a> → 3D-Gebäudemodelle LoD2. Wo LoD2-Gebäude liegen, ersetzen sie die OSM-Gebäude. Bei Weitergabe Quelle nennen (BW: „Datengrundlage: LGL, www.lgl-bw.de“).</div>
+  <div class="reihe" style="margin-top:6px"><label class="dateiknopf" style="margin:0"><input type="file" id="lod2Datei" accept=".gml,.xml,.zip" multiple style="display:none"><span class="knopf">LoD2-Datei laden</span></label><button id="lod2Weg" disabled>Entfernen</button></div>
+  <div class="hinweis" id="lod2Info">Keine LoD2-Daten geladen.</div>
 
   <h2>Ebenen und Farben</h2>
   <div id="ebenen"></div>
@@ -539,6 +547,87 @@ function dachEbenen(poly, form, dachH) {
   return e;
 }
 
+/* ---------- LoD2 (CityGML) ---------- */
+// ETRS89/UTM → geographische Koordinaten (GRS80, Krüger-Reihen)
+function utmZuGeo(E, N, zone) {
+  const a = 6378137, f = 1/298.257222101, k0 = 0.9996, e2 = f*(2-f), ep2 = e2/(1-e2);
+  const x = E - 500000, M = N/k0;
+  const mu = M/(a*(1 - e2/4 - 3*e2*e2/64 - 5*e2**3/256));
+  const e1 = (1 - Math.sqrt(1-e2))/(1 + Math.sqrt(1-e2));
+  const p1 = mu + (3*e1/2 - 27*e1**3/32)*Math.sin(2*mu) + (21*e1*e1/16 - 55*e1**4/32)*Math.sin(4*mu)
+           + (151*e1**3/96)*Math.sin(6*mu) + (1097*e1**4/512)*Math.sin(8*mu);
+  const s = Math.sin(p1), c = Math.cos(p1), t = Math.tan(p1);
+  const C1 = ep2*c*c, T1 = t*t, N1 = a/Math.sqrt(1 - e2*s*s), R1 = a*(1-e2)/(1 - e2*s*s)**1.5, D = x/(N1*k0);
+  const lat = p1 - (N1*t/R1)*(D*D/2 - (5 + 3*T1 + 10*C1 - 4*C1*C1 - 9*ep2)*D**4/24
+            + (61 + 90*T1 + 298*C1 + 45*T1*T1 - 252*ep2 - 3*C1*C1)*D**6/720);
+  const lon = (D - (1 + 2*T1 + C1)*D**3/6 + (5 - 2*C1 + 28*T1 - 3*C1*C1 + 8*ep2 + 24*T1*T1)*D**5/120)/c;
+  return { lat: lat*180/Math.PI, lon: zone*6 - 183 + lon*180/Math.PI };
+}
+// CityGML-Text → [{ flaechen:[{ typ, ring:[[lat,lon,z]], loecher:[...] }] }]
+function lod2Lesen(text) {
+  const kopf = text.slice(0, 20000);
+  const zone = /25833|UTM33|UTM_33|zone=33/i.test(kopf) ? 33 : 32;
+  const zahlen = s => s.trim().split(/\s+/).map(Number);
+  const ringLesen = s => {
+    let w = [];
+    const pl = /<(?:\w+:)?posList\b([^>]*)>([\s\S]*?)<\/(?:\w+:)?posList>/.exec(s);
+    let dim = 3;
+    if (pl) { const d = /srsDimension="(\d)"/.exec(pl[1]); if (d) dim = +d[1]; w = zahlen(pl[2]); }
+    else { const re = /<(?:\w+:)?pos\b[^>]*>([^<]*)<\/(?:\w+:)?pos>/g; let m; while ((m = re.exec(s))) w.push(...zahlen(m[1])); }
+    if (w.length % dim) dim = w.length % 3 === 0 ? 3 : 2;
+    const r = [];
+    for (let i=0;i+dim-1<w.length;i+=dim) { const g = utmZuGeo(w[i], w[i+1], zone); r.push([g.lat, g.lon, dim === 3 ? w[i+2] : 0]); }
+    if (r.length > 1) { const p = r[0], q = r[r.length-1]; if (p[0]===q[0] && p[1]===q[1] && p[2]===q[2]) r.pop(); }
+    return r;
+  };
+  const polygone = (s, typ, ziel) => {
+    const re = /<(?:\w+:)?Polygon\b[\s\S]*?<\/(?:\w+:)?Polygon>/g; let m;
+    while ((m = re.exec(s))) {
+      const ex = /<(?:\w+:)?exterior>([\s\S]*?)<\/(?:\w+:)?exterior>/.exec(m[0]); if (!ex) continue;
+      const ring = ringLesen(ex[1]); if (ring.length < 3) continue;
+      const loecher = []; const ri = /<(?:\w+:)?interior>([\s\S]*?)<\/(?:\w+:)?interior>/g; let k;
+      while ((k = ri.exec(m[0]))) { const l = ringLesen(k[1]); if (l.length >= 3) loecher.push(l); }
+      ziel.push({ typ, ring, loecher });
+    }
+  };
+  const gebaeude = [], reGeb = /<(?:\w+:)?Building\b[^>]*>([\s\S]*?)<\/(?:\w+:)?Building>/g; let g;
+  while ((g = reGeb.exec(text))) {
+    const flaechen = [], reF = /<(?:\w+:)?(RoofSurface|WallSurface|GroundSurface|ClosureSurface|OuterCeilingSurface|OuterFloorSurface)\b[\s\S]*?<\/(?:\w+:)?\1>/g; let f;
+    while ((f = reF.exec(g[1]))) polygone(f[0], f[1], flaechen);
+    if (!flaechen.length) polygone(g[1], null, flaechen);
+    if (flaechen.length) gebaeude.push({ flaechen });
+  }
+  return gebaeude;
+}
+let lod2Daten = [];
+async function lod2Laden(dateien) {
+  const neu = [];
+  for (const datei of dateien) {
+    status('Lese ' + datei.name + ' …');
+    if (/\.zip$/i.test(datei.name)) {
+      const { unzipSync, strFromU8 } = await import('https://cdn.jsdelivr.net/npm/fflate@0.8.2/esm/browser.js');
+      const inhalt = unzipSync(new Uint8Array(await datei.arrayBuffer()), { filter: f => /\.(gml|xml)$/i.test(f.name) });
+      for (const [name, daten] of Object.entries(inhalt)) { status('Lese ' + name + ' …'); await new Promise(r => setTimeout(r, 10)); neu.push(...lod2Lesen(strFromU8(daten))); }
+    } else neu.push(...lod2Lesen(await datei.text()));
+  }
+  return neu;
+}
+$('lod2Datei').addEventListener('change', async e => {
+  const d = [...e.target.files]; e.target.value = ''; if (!d.length) return;
+  try {
+    const neu = await lod2Laden(d);
+    if (!neu.length) { status('In der Datei wurden keine Gebäude gefunden (CityGML erwartet).', true); return; }
+    lod2Daten = lod2Daten.concat(neu);
+    const lat = neu.map(b => b.flaechen[0].ring[0][0]), lon = neu.map(b => b.flaechen[0].ring[0][1]);
+    const m = [(Math.min(...lat)+Math.max(...lat))/2, (Math.min(...lon)+Math.max(...lon))/2];
+    $('lod2Info').textContent = `${lod2Daten.length.toLocaleString('de-DE')} LoD2-Gebäude geladen.`;
+    $('lod2Weg').disabled = false;
+    status(`${neu.length.toLocaleString('de-DE')} LoD2-Gebäude gelesen. Karte auf den Ausschnitt schieben und „Modell erzeugen“.`);
+    if (!karte.getBounds().contains(m)) karte.setView(m, 15);
+  } catch (err) { status('LoD2-Datei konnte nicht gelesen werden: ' + err.message, true); }
+});
+$('lod2Weg').onclick = () => { lod2Daten = []; $('lod2Info').textContent = 'Keine LoD2-Daten geladen.'; $('lod2Weg').disabled = true; };
+
 /* ---------- Modell bauen ---------- */
 function modellBauen(osm, mitte, dem) {
   const groesseM = zahl('groesseM'), modellMm = zahl('modellMm'), sk = modellMm/groesseM;
@@ -662,17 +751,55 @@ function modellBauen(osm, mitte, dem) {
     }
   }
 
+  // Amtliche LoD2-Gebäude vorbereiten (Raster für schnelle Überlappungssuche)
+  const lod2 = [], gitterL = new Map(), GZ = 5;
+  const projZ = ([la, lo, z]) => [...proj({ lat:la, lon:lo }), z];
+  for (const b of (an('gebaeude') ? lod2Daten : [])) {
+    const fl = b.flaechen.map(f => ({ typ:f.typ, ring:f.ring.map(projZ), loecher:f.loecher.map(l => l.map(projZ)) }));
+    let x0 = Infinity, x1 = -Infinity, y0 = Infinity, y1 = -Infinity, zMin = Infinity;
+    for (const f of fl) for (const p of f.ring) { x0 = Math.min(x0,p[0]); x1 = Math.max(x1,p[0]); y0 = Math.min(y0,p[1]); y1 = Math.max(y1,p[1]); zMin = Math.min(zMin,p[2]); }
+    if (x1 < -halb || x0 > halb || y1 < -halb || y0 > halb) continue;
+    const e = { fl, x0, x1, y0, y1, zMin }; lod2.push(e);
+    for (let i=Math.floor(x0/GZ); i<=Math.floor(x1/GZ); i++) for (let j=Math.floor(y0/GZ); j<=Math.floor(y1/GZ); j++) {
+      const k = i + ',' + j; if (!gitterL.has(k)) gitterL.set(k, []); gitterL.get(k).push(e); }
+  }
+  const inLod2 = p => (gitterL.get(Math.floor(p[0]/GZ) + ',' + Math.floor(p[1]/GZ)) || []).some(e => p[0] >= e.x0 && p[0] <= e.x1 && p[1] >= e.y0 && p[1] <= e.y1);
+  function lod2Gebaeude(e) {
+    const pts = e.fl.flatMap(f => f.ring), bod = pts.map(p => boden(p));
+    const bMin = Math.min(...bod), bMit = bod.reduce((s,v) => s+v, 0)/bod.length;
+    const z0 = platte + bMin - (dem ? EINBETT : 0), zRef = platte + bMit;
+    let teile = 0;
+    for (const f of e.fl) {
+      if (f.typ === 'WallSurface' || f.typ === 'GroundSurface' || f.typ === 'ClosureSurface' || f.typ === 'OuterFloorSurface') continue;
+      const r = f.ring; let nx = 0, ny = 0, nz = 0, cx = 0, cy = 0, cz = 0;
+      for (let i=0;i<r.length;i++) {
+        const a = r[i], b = r[(i+1)%r.length], ax = a[0]/sk, ay = a[1]/sk, bx = b[0]/sk, by = b[1]/sk;
+        nx += (ay-by)*(a[2]+b[2]); ny += (a[2]-b[2])*(ax+bx); nz += (ax-bx)*(ay+by); cx += ax; cy += ay; cz += a[2];
+      }
+      const l = Math.hypot(nx, ny, nz); if (!l || Math.abs(nz)/l < 0.1) continue; // senkrechte Flächen auslassen
+      cx /= r.length; cy /= r.length; cz /= r.length;
+      const hoeheM = p => cz - (nx*(p[0]/sk - cx) + ny*(p[1]/sk - cy))/nz;
+      const ring = clipPoly(ccw(r.map(p => [p[0], p[1]])), clip);
+      if (ring.length < 3 || Math.abs(flaeche(ring)) < 1e-4) continue;
+      const loe = f.loecher.map(h => clipPoly(ccw(h.map(p => [p[0], p[1]])), clip)).filter(h => h.length >= 3 && Math.abs(flaeche(h)) > 1e-4);
+      const fo = p => zRef + Math.max(minH, (hoeheM(p) - e.zMin)*sk*ueb);
+      try { netze.gebaeude.koerperZ(ring, loe, () => z0, fo); teile++; for (const p of ring) maxH = Math.max(maxH, fo(p)); } catch (err) { /* auslassen */ }
+    }
+    if (teile) anzahlGeb++;
+  }
+
   for (const f of flaechen) {
     if (f.aussen.length < 3) continue;
     const aussen = clipPoly(ccw(f.aussen), clip);
     if (aussen.length < 3 || Math.abs(flaeche(aussen)) < 0.02) continue;
     const loecher = f.loecher.map(l => clipPoly(ccw(l), clip)).filter(l => l.length>=3 && Math.abs(flaeche(l))>0.02);
     try {
-      if (f.art === 'gebaeude') gebaeude(f, aussen, loecher);
+      if (f.art === 'gebaeude') { if (lod2.length && inLod2([aussen.reduce((t,p)=>t+p[0],0)/aussen.length, aussen.reduce((t,p)=>t+p[1],0)/aussen.length])) continue; gebaeude(f, aussen, loecher); }
       else auflegen(netze[f.art], aussen, loecher, DICKE[f.art]);
     } catch (err) { /* fehlerhafte Fläche überspringen */ }
   }
-  return { netze, anzahlGeb, maxH: Math.max(maxH, platte + gelaendeMax), modellMm, gelaendeMax };
+  for (const e of lod2) lod2Gebaeude(e);
+  return { netze, anzahlGeb, anzahlLod2: lod2.length, maxH: Math.max(maxH, platte + gelaendeMax), modellMm, gelaendeMax };
 }
 
 /* ---------- 3D-Vorschau ---------- */
@@ -730,7 +857,8 @@ $('erzeugen').onclick = async () => {
     $('stl').disabled = $('mf').disabled = false;
     status(`Fertig in ${((performance.now()-t0)/1000).toFixed(1)} s\n` +
       `${modell.anzahlGeb.toLocaleString('de-DE')} Gebäude · ${Math.round(dreiecke).toLocaleString('de-DE')} Dreiecke\n` +
-      `Modell: ${modell.modellMm} × ${modell.modellMm} mm, Höhe max. ${modell.maxH.toFixed(1)} mm` + demInfo);
+      `Modell: ${modell.modellMm} × ${modell.modellMm} mm, Höhe max. ${modell.maxH.toFixed(1)} mm` + demInfo +
+      (lod2Daten.length ? `\nLoD2: ${modell.anzahlLod2.toLocaleString('de-DE')} amtliche Gebäude im Ausschnitt` : ''));
   } catch (err) {
     status('Fehler: ' + err.message + '\nOverpass ist evtl. ausgelastet – in einer Minute erneut versuchen oder Ausschnitt verkleinern.', true);
   } finally { $('erzeugen').disabled = false; }
