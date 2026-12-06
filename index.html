@@ -57,7 +57,7 @@ footer{font-size:11px;color:var(--grau);padding:4px 16px;border-top:1px solid va
 </style>
 </head>
 <body>
-<header><b>FML-<span>CityModel</span></b><small>Stadtmodell aus OpenStreetMap für den 3D-Druck · v0.1.3</small></header>
+<header><b>FML-<span>CityModel</span></b><small>Stadtmodell aus OpenStreetMap für den 3D-Druck · v0.2.0</small></header>
 <main>
 <aside>
   <h2>Ort suchen</h2>
@@ -77,10 +77,17 @@ footer{font-size:11px;color:var(--grau);padding:4px 16px;border-top:1px solid va
   <h2>Druckmodell</h2>
   <label><span>Modellbreite (mm)</span><input type="number" id="modellMm" value="150" min="40" max="400" step="5"></label>
   <label><span>Bodenplatte (mm)</span><input type="number" id="platteMm" value="3" min="1" max="10" step="0.5"></label>
-  <label><span>Höhen-Überhöhung (×)</span><input type="number" id="ueberh" value="2" min="0.5" max="8" step="0.25"></label>
-  <label><span>Min. Gebäudehöhe (mm)</span><input type="number" id="minH" value="1" min="0.2" max="5" step="0.2"></label>
+  <label><span>Gebäude-Überhöhung (×)</span><input type="number" id="ueberh" value="1.5" min="0.5" max="8" step="0.25"></label>
+  <label><span>Min. Gebäudehöhe (mm)</span><input type="number" id="minH" value="0.8" min="0.2" max="5" step="0.2"></label>
+  <label><span>Dächer (Sattel/Walm) schätzen</span><input type="checkbox" id="daecher" checked></label>
   <label><span>Min. Straßenbreite (mm)</span><input type="number" id="minW" value="0.6" min="0.2" max="3" step="0.1"></label>
   <div class="hinweis" id="massstab"></div>
+
+  <h2>Gelände</h2>
+  <label><span>Gelände (Hügel, Täler)</span><input type="checkbox" id="gelaende" checked></label>
+  <label><span>Gelände-Überhöhung (×)</span><input type="number" id="gUeb" value="1.5" min="0.5" max="10" step="0.25"></label>
+  <label><span>Raster (Zellen je Seite)</span><input type="number" id="raster" value="120" min="40" max="250" step="10"></label>
+  <div class="hinweis">Höhendaten: Mapterhorn, Ersatz AWS Terrain Tiles. Mehr Zellen = feineres Gelände, größere Datei.</div>
 
   <h2>Ebenen und Farben</h2>
   <div id="ebenen"></div>
@@ -114,7 +121,7 @@ const $ = id => document.getElementById(id);
 
 /* ---------- Ebenen ---------- */
 const EBENEN = [
-  { id:'platte', name:'Bodenplatte', farbe:'#1d1d1d' },
+  { id:'platte', name:'Platte/Gelände', farbe:'#1d1d1d' },
   { id:'gebaeude', name:'Gebäude', farbe:'#f2f2f2' },
   { id:'strasse', name:'Straßen', farbe:'#8a8a8a' },
   { id:'wasser', name:'Wasser', farbe:'#2f7fd1' },
@@ -123,6 +130,7 @@ const EBENEN = [
 ];
 // Höhen über der Platte in mm (Gebäude separat)
 const DICKE = { wasser:0.4, gruen:0.6, strasse:0.8, rennstrecke:1.2 };
+const EINBETT = 0.3; // so tief sitzen Ebenen/Gebäude im Gelände (mm), damit keine Spalten entstehen
 
 $('ebenen').innerHTML = EBENEN.map(e =>
   `<div class="ebene"><input type="checkbox" id="an_${e.id}" checked ${e.id==='platte'?'disabled':''}>`+
@@ -326,41 +334,125 @@ function ringeVerbinden(linien) {
 const ohneSchluss = r => (r.length>1 && r[0][0]===r[r.length-1][0] && r[0][1]===r[r.length-1][1]) ? r.slice(0,-1) : r;
 
 /* ---------- Netz-Sammler ---------- */
+// Halbebene: behält a*x+b*y+c <= 0
+function clipHalb(poly, a, b, c) {
+  const out = [], f = p => a*p[0] + b*p[1] + c;
+  for (let i=0;i<poly.length;i++) {
+    const p = poly[i], q = poly[(i+1)%poly.length], fp = f(p), fq = f(q);
+    if (fp <= 1e-9) out.push(p);
+    if ((fp < -1e-9 && fq > 1e-9) || (fp > 1e-9 && fq < -1e-9)) { const t = fp/(fp-fq); out.push([p[0]+t*(q[0]-p[0]), p[1]+t*(q[1]-p[1])]); }
+  }
+  return out;
+}
 class Netz {
   constructor(){ this.p = []; }
   dreieck(a,b,c){ this.p.push(a[0],a[1],a[2], b[0],b[1],b[2], c[0],c[1],c[2]); }
-  // Prisma aus konvexem Polygon (CCW) von z0 bis z1
-  prisma(poly, z0, z1) {
-    poly = ccw(poly); const n = poly.length; if (n<3) return;
-    for (let i=1;i<n-1;i++) {
-      this.dreieck([...poly[0],z1],[...poly[i],z1],[...poly[i+1],z1]);
-      this.dreieck([...poly[0],z0],[...poly[i+1],z0],[...poly[i],z0]);
-    }
-    this.waende(poly, z0, z1);
-  }
-  waende(ring, z0, z1) {
-    for (let i=0;i<ring.length;i++) {
-      const a = ring[i], b = ring[(i+1)%ring.length];
-      this.dreieck([a[0],a[1],z0],[b[0],b[1],z0],[b[0],b[1],z1]);
-      this.dreieck([a[0],a[1],z0],[b[0],b[1],z1],[a[0],a[1],z1]);
-    }
-  }
-  // beliebiges Polygon mit Löchern als Körper
-  koerper(aussen, loecher, z0, z1) {
+  // Körper aus Polygon (mit Löchern); Unter- und Oberseite als Funktion von (x,y)
+  koerperZ(aussen, loecher, fu, fo) {
     aussen = ccw(aussen);
-    loecher = loecher.map(l => flaeche(l) > 0 ? l.slice().reverse() : l); // Löcher im Uhrzeigersinn
-    const v2 = aussen.map(p => new THREE.Vector2(p[0],p[1]));
-    const h2 = loecher.map(l => l.map(p => new THREE.Vector2(p[0],p[1])));
+    loecher = loecher.map(l => flaeche(l) > 0 ? l.slice().reverse() : l);
     const alle = [aussen, ...loecher].flat();
-    const tri = THREE.ShapeUtils.triangulateShape(v2, h2);
+    const zu = alle.map(p => fu(p)), zo = alle.map(p => fo(p));
+    let tri;
+    if (!loecher.length && istKonvex(aussen)) tri = aussen.slice(1, -1).map((_, i) => [0, i+1, i+2]);
+    else tri = THREE.ShapeUtils.triangulateShape(aussen.map(p => new THREE.Vector2(p[0],p[1])), loecher.map(l => l.map(p => new THREE.Vector2(p[0],p[1]))));
     for (const [a,b,c] of tri) {
-      this.dreieck([...alle[a],z1],[...alle[b],z1],[...alle[c],z1]);
-      this.dreieck([...alle[a],z0],[...alle[c],z0],[...alle[b],z0]);
+      this.dreieck([...alle[a],zo[a]],[...alle[b],zo[b]],[...alle[c],zo[c]]);
+      this.dreieck([...alle[a],zu[a]],[...alle[c],zu[c]],[...alle[b],zu[b]]);
     }
-    this.waende(aussen, z0, z1);
-    loecher.forEach(l => this.waende(l, z0, z1));
-    return tri.length;
+    let off = 0;
+    for (const r of [aussen, ...loecher]) {
+      for (let i=0;i<r.length;i++) {
+        const j = (i+1)%r.length, a = r[i], b = r[j], ia = off+i, ib = off+j;
+        this.dreieck([a[0],a[1],zu[ia]],[b[0],b[1],zu[ib]],[b[0],b[1],zo[ib]]);
+        this.dreieck([a[0],a[1],zu[ia]],[b[0],b[1],zo[ib]],[a[0],a[1],zo[ia]]);
+      }
+      off += r.length;
+    }
   }
+  koerper(aussen, loecher, z0, z1) { this.koerperZ(aussen, loecher, () => z0, () => z1); }
+  prisma(poly, z0, z1) { this.koerperZ(poly, [], () => z0, () => z1); }
+}
+function istKonvex(p) {
+  let s = 0;
+  for (let i=0;i<p.length;i++) {
+    const a=p[i], b=p[(i+1)%p.length], c=p[(i+2)%p.length];
+    const k = (b[0]-a[0])*(c[1]-b[1]) - (b[1]-a[1])*(c[0]-b[0]);
+    if (Math.abs(k) < 1e-12) continue;
+    if (s === 0) s = Math.sign(k); else if (Math.sign(k) !== s) return false;
+  }
+  return true;
+}
+
+/* ---------- Höhendaten (Terrarium-Kacheln) ---------- */
+let demQuellenCache = null;
+async function demQuellen() {
+  if (demQuellenCache) return demQuellenCache;
+  const q = [];
+  try {
+    const r = await fetch('https://tiles.mapterhorn.com/tilejson.json');
+    if (r.ok) { const j = await r.json(); if (j.tiles && j.tiles[0]) q.push({ name:'Mapterhorn', url:j.tiles[0], max: Math.min(j.maxzoom ?? 14, 16) }); }
+  } catch (err) { /* Ersatz unten */ }
+  q.push({ name:'AWS Terrain Tiles', url:'https://s3.amazonaws.com/elevation-tiles-prod/terrarium/{z}/{x}/{y}.png', max:15 });
+  return demQuellenCache = q;
+}
+function bildLaden(url) {
+  return new Promise((ok, nein) => { const i = new Image(); i.crossOrigin = 'anonymous';
+    i.onload = () => ok(i); i.onerror = () => nein(new Error('Höhenkachel nicht ladbar')); i.src = url; });
+}
+// Höhen (m) an den Gitterpunkten eines N×N-Rasters über ±halbM (Meter) um die Mitte
+async function hoehenGitter(mitte, halbM, N) {
+  const lat0 = mitte.lat, lon0 = mitte.lng;
+  const kachelPos = (lat, lon, z) => { const n = 2**z, r = lat*Math.PI/180;
+    return [(lon+180)/360*n, (1 - Math.log(Math.tan(r) + 1/Math.cos(r))/Math.PI)/2*n]; };
+  let fehler = null;
+  for (const q of await demQuellen()) {
+    try {
+      const ziel = 2*halbM/N/2; // ca. 2 Pixel je Rasterzelle
+      let z = Math.floor(Math.log2(156543.03*Math.cos(lat0*Math.PI/180)/ziel/(256/256)));
+      z = Math.max(5, Math.min(q.max, z));
+      let a, b;
+      for (;;) {
+        a = kachelPos(lat0 + halbM/M_LAT, lon0 - halbM/mLon(lat0), z);
+        b = kachelPos(lat0 - halbM/M_LAT, lon0 + halbM/mLon(lat0), z);
+        if ((Math.floor(b[0])-Math.floor(a[0])+1)*(Math.floor(b[1])-Math.floor(a[1])+1) <= 36 || z <= 5) break;
+        z--;
+      }
+      const kacheln = new Map(), auftraege = [];
+      for (let x = Math.floor(a[0]); x <= Math.floor(b[0]); x++) for (let y = Math.floor(a[1]); y <= Math.floor(b[1]); y++) {
+        const url = q.url.replace('{z}', z).replace('{x}', x).replace('{y}', y);
+        auftraege.push(bildLaden(url).then(img => {
+          const c = document.createElement('canvas'); c.width = img.width; c.height = img.height;
+          const g = c.getContext('2d', { willReadFrequently:true }); g.drawImage(img, 0, 0);
+          kacheln.set(x + '/' + y, { d: g.getImageData(0, 0, img.width, img.height).data, T: img.width });
+        }));
+      }
+      await Promise.all(auftraege);
+      const T = kacheln.values().next().value.T;
+      const pix = (gx, gy) => {
+        const tx = Math.floor(gx / T), ty = Math.floor(gy / T), k = kacheln.get(tx + '/' + ty);
+        if (!k) return NaN;
+        const i = ((gy - ty*T) * T + (gx - tx*T)) * 4, d = k.d;
+        return d[i]*256 + d[i+1] + d[i+2]/256 - 32768;
+      };
+      const hoehe = (lat, lon) => {
+        const [fx, fy] = kachelPos(lat, lon, z), px = fx*T - 0.5, py = fy*T - 0.5;
+        const x0 = Math.floor(px), y0 = Math.floor(py), dx = px - x0, dy = py - y0;
+        const h00 = pix(x0,y0), h10 = pix(x0+1,y0), h01 = pix(x0,y0+1), h11 = pix(x0+1,y0+1);
+        const w = [[h00,(1-dx)*(1-dy)],[h10,dx*(1-dy)],[h01,(1-dx)*dy],[h11,dx*dy]].filter(v => isFinite(v[0]));
+        const s = w.reduce((t,v) => t + v[1], 0);
+        return s ? w.reduce((t,v) => t + v[0]*v[1], 0)/s : NaN;
+      };
+      const g = new Float64Array((N+1)*(N+1));
+      for (let j=0;j<=N;j++) for (let i=0;i<=N;i++) {
+        const xm = -halbM + 2*halbM*i/N, ym = -halbM + 2*halbM*j/N;
+        g[j*(N+1)+i] = hoehe(lat0 + ym/M_LAT, lon0 + xm/mLon(lat0));
+      }
+      if (g.some(v => !isFinite(v))) throw new Error('Lücken in den Höhendaten');
+      return { g, quelle: q.name, z };
+    } catch (err) { fehler = err; }
+  }
+  throw fehler || new Error('Keine Höhendaten');
 }
 
 /* ---------- OSM abfragen ---------- */
@@ -398,36 +490,154 @@ function art(t) {
   return null;
 }
 const zahlTag = v => { if (v==null) return NaN; const f = parseFloat(String(v).replace(',', '.')); return isFinite(f) ? f : NaN; };
-function gebaeudeHoehe(t) {
-  let h = zahlTag(t.height);
-  if (!isFinite(h)) { const l = zahlTag(t['building:levels']); if (isFinite(l)) h = l*3.2 + (zahlTag(t['roof:levels'])||0)*2; }
-  if (!isFinite(h)) {
-    const b = t.building || '';
-    h = ['garage','garages','shed','carport','hut','kiosk'].includes(b) ? 3 :
-        ['house','detached','semidetached_house','terrace','bungalow'].includes(b) ? 7 : 10;
-  }
-  let min = zahlTag(t.min_height);
-  if (!isFinite(min)) { const l = zahlTag(t['building:min_level']); min = isFinite(l) ? l*3.2 : 0; }
-  return { h, min: Math.min(min, h*0.95) };
-}
 const BREITE = { motorway:14, trunk:12, primary:10, secondary:9, tertiary:8, motorway_link:7, trunk_link:7, primary_link:7,
   secondary_link:6, tertiary_link:6, residential:6, unclassified:6, living_street:5, service:4, pedestrian:4, track:3,
   footway:2.5, path:2, cycleway:2.5, steps:2.5, bridleway:2, raceway:12 };
 const PFADE = ['footway','path','cycleway','steps','bridleway','track','corridor'];
 
+// Gebäudedaten: Traufhöhe, Dachform, Dachhöhe (Meter)
+const KLEIN = ['garage','garages','shed','carport','hut','kiosk'];
+const HAUS = ['house','detached','semidetached_house','terrace','bungalow','residential','yes','farm','apartments'];
+const SCHEUNE = ['barn','farm_auxiliary','stable','cowshed'];
+const DACH_OSM = { gabled:'sattel', 'half-hipped':'walm', hipped:'walm', pyramidal:'zelt', gambrel:'sattel', saltbox:'sattel', mansard:'walm' };
+function gebaeudeDaten(t, flaecheM2, schmalM) {
+  const b = t.building || t['building:part'] || '';
+  const hTag = zahlTag(t.height), lv = zahlTag(t['building:levels']), rhTag = zahlTag(t['roof:height']), rl = zahlTag(t['roof:levels']);
+  const rs = t['roof:shape'];
+  let form = 'flach';
+  if (rs) form = DACH_OSM[rs] || 'flach';
+  else if ($('daecher').checked && !t['building:part'] && !(hTag > 18) && !(lv > 5) &&
+    ((HAUS.includes(b) || KLEIN.includes(b)) && flaecheM2 < 600 || SCHEUNE.includes(b) && flaecheM2 < 2500)) form = 'sattel';
+  let dachH = 0;
+  if (form !== 'flach') dachH = isFinite(rhTag) ? rhTag : isFinite(rl) ? rl*2.5 : Math.min(8, schmalM/2 * 0.75);
+  let traufe;
+  if (isFinite(hTag)) traufe = Math.max(2, hTag - dachH);
+  else if (isFinite(lv)) traufe = lv*3;
+  else traufe = KLEIN.includes(b) ? 2.6 : ['house','detached','semidetached_house','terrace','bungalow'].includes(b) ? 5.5 :
+    SCHEUNE.includes(b) ? 5 : b === 'apartments' ? 12 : ['church','cathedral'].includes(b) ? 15 :
+    ['industrial','warehouse','commercial','retail'].includes(b) ? 8 : flaecheM2 < 250 ? 5.5 : 9;
+  let min = zahlTag(t.min_height);
+  if (!isFinite(min)) { const l = zahlTag(t['building:min_level']); min = isFinite(l) ? l*3 : 0; }
+  return { form, dachH, traufe, min: Math.min(min, traufe*0.95) };
+}
+// Dachflächen als Ebenen z = a*x + b*y + c (relativ zur Traufe); Dach = Minimum aller Ebenen
+function dachEbenen(poly, form, dachH) {
+  let best = 0, ux = 1, uy = 0;
+  for (let i=0;i<poly.length;i++) { const p = poly[i], q = poly[(i+1)%poly.length], l = Math.hypot(q[0]-p[0], q[1]-p[1]);
+    if (l > best) { best = l; ux = (q[0]-p[0])/l; uy = (q[1]-p[1])/l; } }
+  let vx = -uy, vy = ux;
+  const pu = poly.map(p => p[0]*ux + p[1]*uy), pv = poly.map(p => p[0]*vx + p[1]*vy);
+  let cu = (Math.min(...pu)+Math.max(...pu))/2, hl = (Math.max(...pu)-Math.min(...pu))/2;
+  let cv = (Math.min(...pv)+Math.max(...pv))/2, hw = (Math.max(...pv)-Math.min(...pv))/2;
+  if (hw > hl) { [ux,uy,vx,vy] = [vx,vy,ux,uy]; [cu,cv] = [cv,cu]; [hl,hw] = [hw,hl]; }
+  if (hw < 1e-6) return null;
+  const k = dachH/hw;
+  const ebene = (dx, dy, s, mitte, h) => [s*dx, s*dy, h - s*mitte]; // z = h + s*(d - mitte)
+  const e = [ebene(vx, vy, -k, cv, dachH), ebene(vx, vy, k, cv, dachH)];
+  if (form === 'walm') e.push(ebene(ux, uy, -k, cu, k*hl), ebene(ux, uy, k, cu, k*hl));
+  if (form === 'zelt') { const ku = dachH/hl; e.push(ebene(ux, uy, -ku, cu, dachH), ebene(ux, uy, ku, cu, dachH)); }
+  return e;
+}
+
 /* ---------- Modell bauen ---------- */
-function modellBauen(osm, mitte) {
+function modellBauen(osm, mitte, dem) {
   const groesseM = zahl('groesseM'), modellMm = zahl('modellMm'), sk = modellMm/groesseM;
   const platte = zahl('platteMm'), ueb = zahl('ueberh'), minH = zahl('minH'), minW = zahl('minW');
-  const clip = formPolygon(modellMm/2);
+  const halb = modellMm/2, clip = formPolygon(halb);
   const proj = g => [(g.lon - mitte.lng) * mLon(mitte.lat) * sk, (g.lat - mitte.lat) * M_LAT * sk];
   const an = id => $('an_'+id).checked;
   const netze = Object.fromEntries(EBENEN.map(e => [e.id, new Netz()]));
-  const zahlGeb = { n:0 }; let maxH = 0;
+  let anzahlGeb = 0, maxH = platte;
 
-  netze.platte.prisma(clip, 0, platte);
+  // Gelände: Höhe über der Platte (mm) an beliebiger Stelle, bilinear aus dem Raster
+  let boden = () => 0, N = 0, zelle = 0, gelaendeMax = 0;
+  if (dem) {
+    N = Math.round(Math.sqrt(dem.g.length)) - 1; zelle = modellMm/N;
+    const gUeb = zahl('gUeb'); let min = Infinity; for (const v of dem.g) min = Math.min(min, v);
+    const h = Float64Array.from(dem.g, v => (v - min) * sk * gUeb);
+    for (const v of h) gelaendeMax = Math.max(gelaendeMax, v);
+    boden = p => {
+      const fx = Math.min(N-1e-9, Math.max(0, (p[0]+halb)/zelle)), fy = Math.min(N-1e-9, Math.max(0, (p[1]+halb)/zelle));
+      const i = Math.floor(fx), j = Math.floor(fy), dx = fx-i, dy = fy-j, w = N+1;
+      return h[j*w+i]*(1-dx)*(1-dy) + h[j*w+i+1]*dx*(1-dy) + h[(j+1)*w+i]*(1-dx)*dy + h[(j+1)*w+i+1]*dx*dy;
+    };
+    // Geländekörper Zelle für Zelle; Randwände nur an der Außenkontur
+    const aufRand = (a, b) => clip.some((c, k) => { const d = clip[(k+1)%clip.length], lx = d[0]-c[0], ly = d[1]-c[1], l = Math.hypot(lx,ly);
+      const ab = p => Math.abs((p[0]-c[0])*ly - (p[1]-c[1])*lx)/l; return ab(a) < 1e-6 && ab(b) < 1e-6; });
+    const n = netze.platte, oben = p => platte + boden(p);
+    for (let j=0;j<N;j++) for (let i=0;i<N;i++) {
+      const x0 = -halb + i*zelle, y0 = -halb + j*zelle;
+      const z = clipPoly([[x0,y0],[x0+zelle,y0],[x0+zelle,y0+zelle],[x0,y0+zelle]], clip);
+      if (z.length < 3 || Math.abs(flaeche(z)) < 1e-9) continue;
+      const zo = z.map(oben);
+      for (let k=1;k<z.length-1;k++) {
+        n.dreieck([...z[0],zo[0]],[...z[k],zo[k]],[...z[k+1],zo[k+1]]);
+        n.dreieck([...z[0],0],[...z[k+1],0],[...z[k],0]);
+      }
+      for (let k=0;k<z.length;k++) { const a = z[k], b = z[(k+1)%z.length];
+        if (aufRand(a, b)) { const za = zo[k], zb = zo[(k+1)%z.length];
+          n.dreieck([a[0],a[1],0],[b[0],b[1],0],[b[0],b[1],zb]); n.dreieck([a[0],a[1],0],[b[0],b[1],zb],[a[0],a[1],za]); } }
+    }
+  } else netze.platte.prisma(clip, 0, platte);
 
-  // Flächen sammeln: [{aussen, loecher, tags}]
+  // Flache Ebenen auf das Gelände legen (Zelle für Zelle zerschnitten)
+  function auflegen(netz, aussen, loecher, dicke) {
+    if (!dem) { netz.koerper(aussen, loecher, platte, platte + dicke); return; }
+    const xs = aussen.map(p => p[0]), ys = aussen.map(p => p[1]);
+    const i0 = Math.max(0, Math.floor((Math.min(...xs)+halb)/zelle)), i1 = Math.min(N-1, Math.floor((Math.max(...xs)+halb)/zelle));
+    const j0 = Math.max(0, Math.floor((Math.min(...ys)+halb)/zelle)), j1 = Math.min(N-1, Math.floor((Math.max(...ys)+halb)/zelle));
+    const fu = p => platte + boden(p) - EINBETT, fo = p => platte + boden(p) + dicke;
+    for (let j=j0;j<=j1;j++) for (let i=i0;i<=i1;i++) {
+      const x0 = -halb + i*zelle, y0 = -halb + j*zelle, q = [[x0,y0],[x0+zelle,y0],[x0+zelle,y0+zelle],[x0,y0+zelle]];
+      const s = clipPoly(aussen, q); if (s.length < 3 || Math.abs(flaeche(s)) < 1e-6) continue;
+      const l = loecher.map(h => clipPoly(h, q)).filter(h => h.length >= 3 && Math.abs(flaeche(h)) > 1e-6);
+      try { netz.koerperZ(s, l, fu, fo); } catch (err) { /* überspringen */ }
+    }
+  }
+
+  function linieZeichnen(netz, pts, t, a) {
+    const w = Math.max(minW, (zahlTag(t.width) || BREITE[t.highway] || 5) * sk) / 2;
+    for (let i=0;i<pts.length-1;i++) {
+      const s = clipStrecke(pts[i], pts[i+1], clip); if (!s) continue;
+      const [A,B] = s, dx=B[0]-A[0], dy=B[1]-A[1], l=Math.hypot(dx,dy); if (l<1e-6) continue;
+      const ux=dx/l*w, uy=dy/l*w, nx=-uy, ny=ux;
+      const quad = [[A[0]-ux+nx,A[1]-uy+ny],[A[0]-ux-nx,A[1]-uy-ny],[B[0]+ux-nx,B[1]+uy-ny],[B[0]+ux+nx,B[1]+uy+ny]];
+      const c = clipPoly(ccw(quad), clip); if (c.length>=3) auflegen(netz, c, [], DICKE[a]);
+    }
+  }
+
+  function gebaeude(f, aussen, loecher) {
+    const d = gebaeudeDaten(f.t, Math.abs(flaeche(aussen))/(sk*sk), 0);
+    let form = loecher.length ? 'flach' : d.form, ebenen = null;
+    let dachMm = 0;
+    if (form !== 'flach') {
+      // Dachhöhe aus der Gebäudebreite (falls nicht in OSM angegeben)
+      const probe = dachEbenen(aussen, form, 1);
+      if (probe) {
+        const breiteM = 2 / Math.abs(Math.hypot(probe[0][0], probe[0][1])) / sk;
+        const d2 = gebaeudeDaten(f.t, Math.abs(flaeche(aussen))/(sk*sk), breiteM);
+        dachMm = d2.dachH * sk * ueb; d.traufe = d2.traufe;
+        ebenen = dachEbenen(aussen, form, dachMm);
+      }
+      if (!ebenen || dachMm < 0.15) { form = 'flach'; dachMm = 0; }
+    }
+    let traufeMm = d.traufe * sk * ueb;
+    if (traufeMm + dachMm < minH) traufeMm = minH - dachMm;
+    const bod = aussen.map(p => boden(p)), bMin = Math.min(...bod), bMit = bod.reduce((s,v)=>s+v,0)/bod.length;
+    const z0 = d.min > 0 ? platte + bMit + d.min*sk*ueb : platte + bMin - (dem ? EINBETT : 0);
+    const zT = platte + bMit + traufeMm;
+    maxH = Math.max(maxH, zT + dachMm); anzahlGeb++;
+    if (form === 'flach') { netze.gebaeude.koerper(aussen, loecher, z0, zT); return; }
+    // Jede Dachfläche bekommt ihren Teil des Grundrisses
+    ebenen.forEach((e, i) => {
+      let teil = aussen;
+      ebenen.forEach((o, j) => { if (j !== i && teil.length >= 3) teil = clipHalb(teil, e[0]-o[0], e[1]-o[1], e[2]-o[2]); });
+      if (teil.length < 3 || Math.abs(flaeche(teil)) < 1e-6) return;
+      netze.gebaeude.koerperZ(teil, [], () => z0, p => zT + Math.max(0, e[0]*p[0] + e[1]*p[1] + e[2]));
+    });
+  }
+
+  // Flächen sammeln
   const flaechen = [];
   for (const el of osm.elements || []) {
     const t = el.tags || {}, a = art(t); if (!a || !an(a)) continue;
@@ -438,6 +648,7 @@ function modellBauen(osm, mitte) {
       if (a === 'strasse' || a === 'rennstrecke') {
         if (geschlossen && t.area === 'yes') continue;
         if (a === 'strasse' && !$('pfade').checked && PFADE.includes(t.highway)) continue;
+        if (['tunnel','yes'].includes(t.tunnel) || t.layer && +t.layer < 0) continue;
         linieZeichnen(netze[a], pts, t, a);
       } else if (geschlossen || a !== 'gebaeude') {
         flaechen.push({ art:a, aussen:ohneSchluss(pts), loecher:[], t });
@@ -451,35 +662,17 @@ function modellBauen(osm, mitte) {
     }
   }
 
-  function linieZeichnen(netz, pts, t, a) {
-    const w = Math.max(minW, (zahlTag(t.width) || BREITE[t.highway] || 5) * sk) / 2;
-    const z1 = platte + DICKE[a];
-    for (let i=0;i<pts.length-1;i++) {
-      const s = clipStrecke(pts[i], pts[i+1], clip); if (!s) continue;
-      const [A,B] = s, dx=B[0]-A[0], dy=B[1]-A[1], l=Math.hypot(dx,dy); if (l<1e-6) continue;
-      const ux=dx/l*w, uy=dy/l*w, nx=-uy, ny=ux;
-      const quad = [[A[0]-ux+nx,A[1]-uy+ny],[A[0]-ux-nx,A[1]-uy-ny],[B[0]+ux-nx,B[1]+uy-ny],[B[0]+ux+nx,B[1]+uy+ny]];
-      const c = clipPoly(ccw(quad), clip); if (c.length>=3) netz.prisma(c, platte, z1);
-    }
-  }
-
-  // Reihenfolge: Grün, Wasser, Gebäude
   for (const f of flaechen) {
     if (f.aussen.length < 3) continue;
     const aussen = clipPoly(ccw(f.aussen), clip);
     if (aussen.length < 3 || Math.abs(flaeche(aussen)) < 0.02) continue;
     const loecher = f.loecher.map(l => clipPoly(ccw(l), clip)).filter(l => l.length>=3 && Math.abs(flaeche(l))>0.02);
-    let z0 = platte, z1;
-    if (f.art === 'gebaeude') {
-      const { h, min } = gebaeudeHoehe(f.t);
-      z1 = platte + Math.max(minH, h*sk*ueb);
-      if (min > 0) z0 = platte + min*sk*ueb;
-      maxH = Math.max(maxH, z1); zahlGeb.n++;
-    } else z1 = platte + DICKE[f.art];
-    try { netze[f.art].koerper(aussen, loecher, z0, z1); }
-    catch (err) { /* Fehlerhafte Fläche überspringen */ }
+    try {
+      if (f.art === 'gebaeude') gebaeude(f, aussen, loecher);
+      else auflegen(netze[f.art], aussen, loecher, DICKE[f.art]);
+    } catch (err) { /* fehlerhafte Fläche überspringen */ }
   }
-  return { netze, anzahlGeb:zahlGeb.n, maxH: Math.max(maxH, platte), modellMm };
+  return { netze, anzahlGeb, maxH: Math.max(maxH, platte + gelaendeMax), modellMm, gelaendeMax };
 }
 
 /* ---------- 3D-Vorschau ---------- */
@@ -517,20 +710,27 @@ $('erzeugen').onclick = async () => {
   const c = karte.getCenter(), h = zahl('groesseM')/2 * 1.02;
   if (zahl('groesseM') < 50 || zahl('modellMm') < 10) { status('Bitte Größe prüfen.', true); return; }
   $('erzeugen').disabled = true;
-  status('Lade Kartendaten von OpenStreetMap …');
+  status('Lade Kartendaten' + ($('gelaende').checked ? ' und Höhendaten' : '') + ' …');
   const t0 = performance.now();
   try {
+    const N = Math.max(40, Math.min(250, Math.round(zahl('raster')) || 120));
+    const demAuftrag = $('gelaende').checked
+      ? hoehenGitter(c, zahl('groesseM')/2, N).catch(err => ({ fehler: err }))
+      : Promise.resolve(null);
     const osm = await overpass(c.lat - h/M_LAT, c.lng - h/mLon(c.lat), c.lat + h/M_LAT, c.lng + h/mLon(c.lat));
+    let dem = await demAuftrag, demInfo = '';
+    if (dem && dem.fehler) { demInfo = '\nGelände nicht geladen (' + dem.fehler.message + ') – Modell ist flach.'; dem = null; }
+    else if (dem) demInfo = `\nGelände: ${dem.quelle} (Zoom ${dem.z}), Raster ${N}×${N}`;
     status(`${(osm.elements||[]).length.toLocaleString('de-DE')} Kartenobjekte geladen – berechne Modell …`);
     await new Promise(r => setTimeout(r, 30));
-    modell = modellBauen(osm, c);
+    modell = modellBauen(osm, c, dem);
     modell.ort = ($('suche').value || 'ort').trim();
     const dreiecke = EBENEN.reduce((s,e) => s + modell.netze[e.id].p.length/9, 0);
     vorschauZeigen(modell); zeigeTab('vorschau');
     $('stl').disabled = $('mf').disabled = false;
     status(`Fertig in ${((performance.now()-t0)/1000).toFixed(1)} s\n` +
       `${modell.anzahlGeb.toLocaleString('de-DE')} Gebäude · ${Math.round(dreiecke).toLocaleString('de-DE')} Dreiecke\n` +
-      `Modell: ${modell.modellMm} × ${modell.modellMm} mm, Höhe max. ${modell.maxH.toFixed(1)} mm`);
+      `Modell: ${modell.modellMm} × ${modell.modellMm} mm, Höhe max. ${modell.maxH.toFixed(1)} mm` + demInfo);
   } catch (err) {
     status('Fehler: ' + err.message + '\nOverpass ist evtl. ausgelastet – in einer Minute erneut versuchen oder Ausschnitt verkleinern.', true);
   } finally { $('erzeugen').disabled = false; }
@@ -614,7 +814,7 @@ $('mf').onclick = () => {
   ]), dateiname('3mf'));
 };
 
-window.__fml = { modellBauen, clipPoly, clipStrecke, ringeVerbinden, karte }; // für Tests
+window.__fml = { modellBauen, clipPoly, clipStrecke, ringeVerbinden, karte, kamera, steuerung }; // für Tests
 </script>
 </body>
 </html>
