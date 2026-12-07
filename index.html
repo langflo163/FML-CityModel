@@ -66,7 +66,7 @@ footer{font-size:11px;color:var(--grau);padding:4px 16px;border-top:1px solid va
 </style>
 </head>
 <body>
-<header><b>FML-<span>CityModel</span></b><small>Stadtmodell aus OpenStreetMap für den 3D-Druck · v0.4.0</small></header>
+<header><b>FML-<span>CityModel</span></b><small>Stadtmodell aus OpenStreetMap für den 3D-Druck · v0.4.1</small></header>
 <main>
 <aside>
   <h2>Ort suchen</h2>
@@ -706,6 +706,13 @@ function modellBauen(osm, mitte, dem) {
   // Flache Ebenen auf das Gelände legen (Zelle für Zelle zerschnitten)
   function auflegen(netz, aussen, loecher, dicke) {
     if (!dem) { netz.koerper(aussen, loecher, platte, platte + dicke); return; }
+    if (loecher.length) { // Flächen mit Löchern erst in Dreiecke zerlegen, dann jedes einzeln auflegen
+      const alle = [ccw(aussen), ...loecher.map(l => flaeche(l) > 0 ? l.slice().reverse() : l)];
+      const pkt = alle.flat();
+      for (const [a, b, c] of THREE.ShapeUtils.triangulateShape(alle[0].map(q => new THREE.Vector2(q[0], q[1])), alle.slice(1).map(l => l.map(q => new THREE.Vector2(q[0], q[1])))))
+        auflegen(netz, [pkt[a], pkt[b], pkt[c]], [], dicke);
+      return;
+    }
     const xs = aussen.map(p => p[0]), ys = aussen.map(p => p[1]);
     const i0 = Math.max(0, Math.floor((Math.min(...xs)+halb)/zelle)), i1 = Math.min(N-1, Math.floor((Math.max(...xs)+halb)/zelle));
     const j0 = Math.max(0, Math.floor((Math.min(...ys)+halb)/zelle)), j1 = Math.min(N-1, Math.floor((Math.max(...ys)+halb)/zelle));
