@@ -52,6 +52,12 @@ button:disabled{opacity:.45;cursor:default}
 #karte,#vorschau{flex:1;min-height:300px}
 #vorschau{display:none;position:relative;background:#e9e9e9}
 #vorschau canvas{position:absolute;inset:0;width:100%;height:100%}
+.werkzeug{position:absolute;top:10px;right:10px;z-index:600;display:flex;gap:4px;flex-wrap:wrap;justify-content:flex-end;max-width:calc(100% - 70px)}
+.werkzeug button{min-height:36px;padding:4px 10px;font-size:14px;background:#fff}
+.werkzeug button.an{background:var(--rot);border-color:var(--rot);color:#fff}
+#modusHinweis{display:none;position:absolute;left:10px;right:10px;bottom:24px;z-index:600;background:var(--schwarz);color:#fff;padding:8px 10px;font-size:14px}
+.eintrag{border:1px solid var(--linie);padding:8px;margin:6px 0}.eintrag select{font:inherit;font-size:16px;border:1px solid #bbb;padding:5px}
+.eintrag button{min-height:34px;padding:4px 10px;margin-top:4px}
 .fadenkreuz{position:absolute;left:50%;top:50%;width:14px;height:14px;margin:-7px 0 0 -7px;border:2px solid var(--rot);border-radius:50%;z-index:500;pointer-events:none}
 #kartenbox{position:relative;flex:1;display:flex}
 #kartenbox #karte{flex:1}
@@ -60,7 +66,7 @@ footer{font-size:11px;color:var(--grau);padding:4px 16px;border-top:1px solid va
 </style>
 </head>
 <body>
-<header><b>FML-<span>CityModel</span></b><small>Stadtmodell aus OpenStreetMap für den 3D-Druck · v0.3.1</small></header>
+<header><b>FML-<span>CityModel</span></b><small>Stadtmodell aus OpenStreetMap für den 3D-Druck · v0.4.0</small></header>
 <main>
 <aside>
   <h2>Ort suchen</h2>
@@ -97,6 +103,13 @@ footer{font-size:11px;color:var(--grau);padding:4px 16px;border-top:1px solid va
   <div class="reihe" style="margin-top:6px"><label class="dateiknopf" style="margin:0"><input type="file" id="lod2Datei" accept=".gml,.xml,.zip" multiple style="display:none"><span class="knopf">LoD2-Datei laden</span></label><button id="lod2Weg" disabled>Entfernen</button></div>
   <div class="hinweis" id="lod2Info">Keine LoD2-Daten geladen.</div>
 
+  <h2>Gebäude-Auswahl</h2>
+  <div class="hinweis">Nach „Modell erzeugen“ auf der Karte „Gebäude wählen“ und Gebäude antippen, oder „Rechteck zeichnen“: zwei Ecken antippen. Leere Felder = automatisch.</div>
+  <label><span>Nur markierte plastisch, Rest flach</span><input type="checkbox" id="nurMarkiert"></label>
+  <label><span>Höhe flacher Gebäude (mm)</span><input type="number" id="flachH" value="0.6" min="0.2" max="3" step="0.1"></label>
+  <div class="reihe" style="align-items:center"><span class="hinweis" id="auswahlZahl"></span><button id="auswahlLeeren" style="flex:0 0 auto">Alles leeren</button></div>
+  <div id="auswahlListe"></div>
+
   <h2>Ebenen und Farben</h2>
   <div id="ebenen"></div>
   <label><span>Fuß- und Radwege</span><input type="checkbox" id="pfade"></label>
@@ -111,7 +124,9 @@ footer{font-size:11px;color:var(--grau);padding:4px 16px;border-top:1px solid va
 </aside>
 <section class="ansicht">
   <div class="tabs"><button class="an" data-t="karte">Karte</button><button data-t="vorschau" id="tab3d">3D-Vorschau</button><span class="platz"></span></div>
-  <div id="kartenbox"><div id="karte"></div><div class="fadenkreuz"></div></div>
+  <div id="kartenbox"><div id="karte"></div><div class="fadenkreuz"></div>
+    <div class="werkzeug"><button data-m="wahl">Gebäude wählen</button><button data-m="rechteck">Rechteck zeichnen</button></div>
+    <div id="modusHinweis"></div></div>
   <div id="vorschau"></div>
 </section>
 </main>
@@ -161,7 +176,7 @@ const VORLAGEN = [
 $('vorlagen').innerHTML = VORLAGEN.map((v,i)=>`<button data-i="${i}">${v[0]}</button>`).join('');
 
 /* ---------- Karte ---------- */
-const karte = L.map('karte', { zoomControl:true }).setView([53.5511, 9.9937], 15);
+const karte = L.map('karte', { zoomControl:true, preferCanvas:true }).setView([53.5511, 9.9937], 15);
 L.tileLayer('https://tile.openstreetmap.org/{z}/{x}/{y}.png', {
   maxZoom:19, attribution:'© OpenStreetMap-Mitwirkende'
 }).addTo(karte);
@@ -540,7 +555,7 @@ function gebaeudeDaten(t, flaecheM2, schmalM) {
   return { form, dachH, traufe, min: Math.min(min, traufe*0.95) };
 }
 // Dachflächen als Ebenen z = a*x + b*y + c (relativ zur Traufe); Dach = Minimum aller Ebenen
-function dachEbenen(poly, form, dachH) {
+function dachEbenen(poly, form, dachH, quer) {
   let best = 0, ux = 1, uy = 0;
   for (let i=0;i<poly.length;i++) { const p = poly[i], q = poly[(i+1)%poly.length], l = Math.hypot(q[0]-p[0], q[1]-p[1]);
     if (l > best) { best = l; ux = (q[0]-p[0])/l; uy = (q[1]-p[1])/l; } }
@@ -548,7 +563,7 @@ function dachEbenen(poly, form, dachH) {
   const pu = poly.map(p => p[0]*ux + p[1]*uy), pv = poly.map(p => p[0]*vx + p[1]*vy);
   let cu = (Math.min(...pu)+Math.max(...pu))/2, hl = (Math.max(...pu)-Math.min(...pu))/2;
   let cv = (Math.min(...pv)+Math.max(...pv))/2, hw = (Math.max(...pv)-Math.min(...pv))/2;
-  if (hw > hl) { [ux,uy,vx,vy] = [vx,vy,ux,uy]; [cu,cv] = [cv,cu]; [hl,hw] = [hw,hl]; }
+  if ((hw > hl) !== !!quer) { [ux,uy,vx,vy] = [vx,vy,ux,uy]; [cu,cv] = [cv,cu]; [hl,hw] = [hw,hl]; }
   if (hw < 1e-6) return null;
   const k = dachH/hw;
   const ebene = (dx, dy, s, mitte, h) => [s*dx, s*dy, h - s*mitte]; // z = h + s*(d - mitte)
@@ -601,12 +616,13 @@ function lod2Lesen(text) {
       ziel.push({ typ, ring, loecher });
     }
   };
-  const gebaeude = [], reGeb = /<(?:\w+:)?Building\b[^>]*>([\s\S]*?)<\/(?:\w+:)?Building>/g; let g;
+  const gebaeude = [], reGeb = /<(?:\w+:)?Building\b([^>]*)>([\s\S]*?)<\/(?:\w+:)?Building>/g; let g;
   while ((g = reGeb.exec(text))) {
     const flaechen = [], reF = /<(?:\w+:)?(RoofSurface|WallSurface|GroundSurface|ClosureSurface|OuterCeilingSurface|OuterFloorSurface)\b[\s\S]*?<\/(?:\w+:)?\1>/g; let f;
-    while ((f = reF.exec(g[1]))) polygone(f[0], f[1], flaechen);
-    if (!flaechen.length) polygone(g[1], null, flaechen);
-    if (flaechen.length) gebaeude.push({ flaechen });
+    while ((f = reF.exec(g[2]))) polygone(f[0], f[1], flaechen);
+    if (!flaechen.length) polygone(g[2], null, flaechen);
+    const gid = /gml:id="([^"]+)"/.exec(g[1]);
+    if (flaechen.length) gebaeude.push({ id: 'L' + (gid ? gid[1] : gebaeude.length + '_' + text.length), flaechen });
   }
   return gebaeude;
 }
@@ -639,6 +655,13 @@ $('lod2Datei').addEventListener('change', async e => {
 });
 $('lod2Weg').onclick = () => { lod2Daten = []; $('lod2Info').textContent = 'Keine LoD2-Daten geladen.'; $('lod2Weg').disabled = true; };
 
+function huelle(pts) {
+  const p = pts.slice().sort((a,b) => a[0]-b[0] || a[1]-b[1]); if (p.length < 3) return p;
+  const x = (o,a,b) => (a[0]-o[0])*(b[1]-o[1]) - (a[1]-o[1])*(b[0]-o[0]), u = [], l = [];
+  for (const q of p) { while (l.length >= 2 && x(l[l.length-2], l[l.length-1], q) <= 0) l.pop(); l.push(q); }
+  for (const q of p.slice().reverse()) { while (u.length >= 2 && x(u[u.length-2], u[u.length-1], q) <= 0) u.pop(); u.push(q); }
+  return l.slice(0,-1).concat(u.slice(0,-1));
+}
 /* ---------- Modell bauen ---------- */
 function modellBauen(osm, mitte, dem) {
   const groesseM = zahl('groesseM'), modellMm = zahl('modellMm'), sk = modellMm/groesseM;
@@ -647,7 +670,7 @@ function modellBauen(osm, mitte, dem) {
   const proj = g => [(g.lon - mitte.lng) * mLon(mitte.lat) * sk, (g.lat - mitte.lat) * M_LAT * sk];
   const an = id => $('an_'+id).checked;
   const netze = Object.fromEntries(EBENEN.map(e => [e.id, new Netz()]));
-  let anzahlGeb = 0, maxH = platte;
+  let anzahlGeb = 0, anzahlFlach = 0, maxH = platte;
 
   // Gelände: Höhe über der Platte (mm) an beliebiger Stelle, bilinear aus dem Raster
   let boden = () => 0, N = 0, zelle = 0, gelaendeMax = 0;
@@ -706,25 +729,31 @@ function modellBauen(osm, mitte, dem) {
     }
   }
 
-  function gebaeude(f, aussen, loecher) {
-    const d = gebaeudeDaten(f.t, Math.abs(flaeche(aussen))/(sk*sk), 0);
-    let form = loecher.length ? 'flach' : d.form, ebenen = null;
-    let dachMm = 0;
+  // ov = Vorgaben aus der Auswahl (hoehe gesamt m, dach, dachH m, quer)
+  function gebaeude(t, aussen, loecher, ov) {
+    const flM2 = Math.abs(flaeche(aussen))/(sk*sk);
+    const d = gebaeudeDaten(t, flM2, 0);
+    let form = d.form;
+    if (ov && ov.dach && ov.dach !== 'auto') form = ov.dach;
+    if (loecher.length) form = 'flach';
+    const quer = !!(ov && ov.quer);
+    let ebenen = null, dachM = 0, traufeM = d.traufe;
     if (form !== 'flach') {
-      // Dachhöhe aus der Gebäudebreite (falls nicht in OSM angegeben)
-      const probe = dachEbenen(aussen, form, 1);
+      const probe = dachEbenen(aussen, form, 1, quer);
       if (probe) {
-        const breiteM = 2 / Math.abs(Math.hypot(probe[0][0], probe[0][1])) / sk;
-        const d2 = gebaeudeDaten(f.t, Math.abs(flaeche(aussen))/(sk*sk), breiteM);
-        dachMm = d2.dachH * sk * ueb; d.traufe = d2.traufe;
-        ebenen = dachEbenen(aussen, form, dachMm);
+        const breiteM = 2 / Math.hypot(probe[0][0], probe[0][1]) / sk;
+        const d2 = gebaeudeDaten(t, flM2, breiteM);
+        dachM = (ov && ov.dachH) || d2.dachH || Math.min(8, breiteM/2*0.75);
+        traufeM = d2.traufe;
       }
-      if (!ebenen || dachMm < 0.15) { form = 'flach'; dachMm = 0; }
     }
-    let traufeMm = d.traufe * sk * ueb;
+    if (ov && ov.hoehe) traufeM = Math.max(1, ov.hoehe - dachM);
+    let dachMm = dachM * sk * ueb;
+    if (form !== 'flach') { ebenen = dachEbenen(aussen, form, dachMm, quer); if (!ebenen || dachMm < 0.15) { form = 'flach'; dachMm = 0; } }
+    let traufeMm = traufeM * sk * ueb;
     if (traufeMm + dachMm < minH) traufeMm = minH - dachMm;
     const bod = aussen.map(p => boden(p)), bMin = Math.min(...bod), bMit = bod.reduce((s,v)=>s+v,0)/bod.length;
-    const z0 = d.min > 0 ? platte + bMit + d.min*sk*ueb : platte + bMin - (dem ? EINBETT : 0);
+    const z0 = d.min > 0 && !(ov && ov.hoehe) ? platte + bMit + d.min*sk*ueb : platte + bMin - (dem ? EINBETT : 0);
     const zT = platte + bMit + traufeMm;
     maxH = Math.max(maxH, zT + dachMm); anzahlGeb++;
     if (form === 'flach') { netze.gebaeude.koerper(aussen, loecher, z0, zT); return; }
@@ -736,6 +765,12 @@ function modellBauen(osm, mitte, dem) {
       netze.gebaeude.koerperZ(teil, [], () => z0, p => zT + Math.max(0, e[0]*p[0] + e[1]*p[1] + e[2]));
     });
   }
+  // Auswahl: flache Gebäude, eigene Rechtecke
+  const nur = !!A.nurMarkiert, flachH = Math.max(0.2, +A.flachH || 0.6);
+  const rechtecke = A.rechtecke.map(r => ({ r, poly: ccw(rechteckEcken(r).map(([la, lo]) => proj({ lat:la, lon:lo }))) }));
+  const inRechteck = p => rechtecke.some(x => punktInPoly(p, x.poly));
+  const schwer = r => [r.reduce((t,p) => t+p[0], 0)/r.length, r.reduce((t,p) => t+p[1], 0)/r.length];
+  const umrisse = [];
 
   // Flächen sammeln
   const flaechen = [];
@@ -751,14 +786,14 @@ function modellBauen(osm, mitte, dem) {
         if (['tunnel','yes'].includes(t.tunnel) || t.layer && +t.layer < 0) continue;
         linieZeichnen(netze[a], pts, t, a);
       } else if (geschlossen || a !== 'gebaeude') {
-        flaechen.push({ art:a, aussen:ohneSchluss(pts), loecher:[], t });
+        flaechen.push({ art:a, aussen:ohneSchluss(pts), loecher:[], t, id:'w' + el.id, ll: ohneSchluss(el.geometry.map(g => [g.lat, g.lon])) });
       }
     } else if (el.type === 'relation' && el.members) {
       const aus = ringeVerbinden(el.members.filter(m => m.type==='way' && m.geometry && m.role!=='inner').map(m => m.geometry.map(g=>[g.lon,g.lat])));
       const inn = ringeVerbinden(el.members.filter(m => m.type==='way' && m.geometry && m.role==='inner').map(m => m.geometry.map(g=>[g.lon,g.lat])));
       const p = r => ohneSchluss(r).map(([lon,lat]) => proj({lon,lat}));
       const ausP = aus.map(p), innP = inn.map(p);
-      ausP.forEach(r => flaechen.push({ art:a, aussen:r, loecher: innP.filter(l => l.length && punktInPoly(l[0], r)), t }));
+      ausP.forEach((r, i) => flaechen.push({ art:a, aussen:r, loecher: innP.filter(l => l.length && punktInPoly(l[0], r)), t, id:'r' + el.id + (i ? '_' + i : ''), ll: ohneSchluss(aus[i]).map(([lon, lat]) => [lat, lon]) }));
     }
   }
 
@@ -770,12 +805,15 @@ function modellBauen(osm, mitte, dem) {
     let x0 = Infinity, x1 = -Infinity, y0 = Infinity, y1 = -Infinity, zMin = Infinity;
     for (const f of fl) for (const p of f.ring) { x0 = Math.min(x0,p[0]); x1 = Math.max(x1,p[0]); y0 = Math.min(y0,p[1]); y1 = Math.max(y1,p[1]); zMin = Math.min(zMin,p[2]); }
     if (x1 < -halb || x0 > halb || y1 < -halb || y0 > halb) continue;
-    const e = { fl, x0, x1, y0, y1, zMin }; lod2.push(e);
+    if (inRechteck([(x0+x1)/2, (y0+y1)/2])) continue;
+    const e = { fl, x0, x1, y0, y1, zMin, id: b.id, ll: huelle(b.flaechen.flatMap(f => f.ring.map(p => [p[0], p[1]]))) }; lod2.push(e);
     for (let i=Math.floor(x0/GZ); i<=Math.floor(x1/GZ); i++) for (let j=Math.floor(y0/GZ); j<=Math.floor(y1/GZ); j++) {
       const k = i + ',' + j; if (!gitterL.has(k)) gitterL.set(k, []); gitterL.get(k).push(e); }
   }
   const inLod2 = p => (gitterL.get(Math.floor(p[0]/GZ) + ',' + Math.floor(p[1]/GZ)) || []).some(e => p[0] >= e.x0 && p[0] <= e.x1 && p[1] >= e.y0 && p[1] <= e.y1);
   function lod2Gebaeude(e) {
+    umrisse.push({ id: e.id, ll: e.ll, quelle: 'LoD2', name: 'Gebäude' });
+    const flachNur = nur && !A.wahl[e.id];
     const pts = e.fl.flatMap(f => f.ring), bod = pts.map(p => boden(p));
     const bMin = Math.min(...bod), bMit = bod.reduce((s,v) => s+v, 0)/bod.length;
     const z0 = platte + bMin - (dem ? EINBETT : 0), zRef = platte + bMit;
@@ -793,10 +831,11 @@ function modellBauen(osm, mitte, dem) {
       const ring = clipPoly(ccw(r.map(p => [p[0], p[1]])), clip);
       if (ring.length < 3 || Math.abs(flaeche(ring)) < 1e-4) continue;
       const loe = f.loecher.map(h => clipPoly(ccw(h.map(p => [p[0], p[1]])), clip)).filter(h => h.length >= 3 && Math.abs(flaeche(h)) > 1e-4);
+      if (flachNur) { try { auflegen(netze.gebaeude, ring, loe, flachH); teile++; } catch (err) { /* auslassen */ } continue; }
       const fo = p => zRef + Math.max(minH, (hoeheM(p) - e.zMin)*sk*ueb);
       try { netze.gebaeude.koerperZ(ring, loe, () => z0, fo); teile++; for (const p of ring) maxH = Math.max(maxH, fo(p)); } catch (err) { /* auslassen */ }
     }
-    if (teile) anzahlGeb++;
+    if (teile) { if (flachNur) anzahlFlach++; else anzahlGeb++; }
   }
 
   for (const f of flaechen) {
@@ -805,12 +844,23 @@ function modellBauen(osm, mitte, dem) {
     if (aussen.length < 3 || Math.abs(flaeche(aussen)) < 0.02) continue;
     const loecher = f.loecher.map(l => clipPoly(ccw(l), clip)).filter(l => l.length>=3 && Math.abs(flaeche(l))>0.02);
     try {
-      if (f.art === 'gebaeude') { if (lod2.length && inLod2([aussen.reduce((t,p)=>t+p[0],0)/aussen.length, aussen.reduce((t,p)=>t+p[1],0)/aussen.length])) continue; gebaeude(f, aussen, loecher); }
+      if (f.art === 'gebaeude') {
+        const m = schwer(aussen);
+        if (inRechteck(m) || (lod2.length && inLod2(m))) continue;
+        umrisse.push({ id: f.id, ll: f.ll, quelle: 'OSM', name: f.t.name || [f.t['addr:street'], f.t['addr:housenumber']].filter(Boolean).join(' ') || 'Gebäude' });
+        const ov = A.wahl[f.id];
+        if (nur && !ov) { auflegen(netze.gebaeude, aussen, loecher, flachH); anzahlFlach++; }
+        else gebaeude(f.t, aussen, loecher, ov);
+      }
       else auflegen(netze[f.art], aussen, loecher, DICKE[f.art]);
     } catch (err) { /* fehlerhafte Fläche überspringen */ }
   }
   for (const e of lod2) lod2Gebaeude(e);
-  return { netze, anzahlGeb, anzahlLod2: lod2.length, maxH: Math.max(maxH, platte + gelaendeMax), modellMm, gelaendeMax };
+  for (const { r, poly } of rechtecke) {
+    const c = clipPoly(poly, clip); if (c.length < 3 || Math.abs(flaeche(c)) < 1e-4) continue;
+    try { gebaeude({ building:'house' }, c, [], { hoehe: r.hoehe || 8, dach: r.dach, dachH: r.dachH, quer: r.quer }); } catch (err) { /* auslassen */ }
+  }
+  return { umrisse, netze, anzahlGeb, anzahlFlach, anzahlLod2: lod2.length, maxH: Math.max(maxH, platte + gelaendeMax), modellMm, gelaendeMax };
 }
 
 /* ---------- 3D-Vorschau ---------- */
@@ -844,6 +894,7 @@ function vorschauZeigen(m) {
 EBENEN.forEach(e => $('farbe_'+e.id).addEventListener('input', () => { if (modell) vorschauZeigen(modell); }));
 
 /* ---------- Erzeugen ---------- */
+let datenCache = null;
 $('erzeugen').onclick = async () => {
   const c = karte.getCenter(), h = zahl('groesseM')/2 * 1.02;
   if (zahl('groesseM') < 50 || zahl('modellMm') < 10) { status('Bitte Größe prüfen.', true); return; }
@@ -852,28 +903,153 @@ $('erzeugen').onclick = async () => {
   const t0 = performance.now();
   try {
     const N = Math.max(40, Math.min(250, Math.round(zahl('raster')) || 120));
-    const demAuftrag = $('gelaende').checked
-      ? hoehenGitter(c, zahl('groesseM')/2, N).catch(err => ({ fehler: err }))
-      : Promise.resolve(null);
-    const osm = await overpass(c.lat - h/M_LAT, c.lng - h/mLon(c.lat), c.lat + h/M_LAT, c.lng + h/mLon(c.lat));
-    let dem = await demAuftrag, demInfo = '';
+    const schluessel = [c.lat.toFixed(6), c.lng.toFixed(6), zahl('groesseM'), N, $('gelaende').checked].join('|');
+    let osm, dem;
+    if (datenCache && datenCache.schluessel === schluessel) ({ osm, dem } = datenCache);
+    else {
+      const demAuftrag = $('gelaende').checked
+        ? hoehenGitter(c, zahl('groesseM')/2, N).catch(err => ({ fehler: err }))
+        : Promise.resolve(null);
+      osm = await overpass(c.lat - h/M_LAT, c.lng - h/mLon(c.lat), c.lat + h/M_LAT, c.lng + h/mLon(c.lat));
+      dem = await demAuftrag;
+      datenCache = { schluessel, osm, dem };
+    }
+    let demInfo = '';
     if (dem && dem.fehler) { demInfo = '\nGelände nicht geladen (' + dem.fehler.message + ') – Modell ist flach.'; dem = null; }
     else if (dem) demInfo = `\nGelände: ${dem.quelle} (Zoom ${dem.z}), Raster ${N}×${N}`;
+    const markiert = Object.keys(A.wahl).length + A.rechtecke.length;
+    if (markiert || A.nurMarkiert) demInfo += `\nAuswahl: ${Object.keys(A.wahl).length} markiert, ${A.rechtecke.length} Rechteck(e)` + (A.nurMarkiert ? ', Rest flach' : '');
     status(`${(osm.elements||[]).length.toLocaleString('de-DE')} Kartenobjekte geladen – berechne Modell …`);
     await new Promise(r => setTimeout(r, 30));
     modell = modellBauen(osm, c, dem);
     modell.ort = ($('suche').value || 'ort').trim();
     const dreiecke = EBENEN.reduce((s,e) => s + modell.netze[e.id].p.length/9, 0);
-    vorschauZeigen(modell); zeigeTab('vorschau');
+    vorschauZeigen(modell); if (!modus) zeigeTab('vorschau'); umrisseZeichnen();
     $('stl').disabled = $('mf').disabled = false;
     status(`Fertig in ${((performance.now()-t0)/1000).toFixed(1)} s\n` +
-      `${modell.anzahlGeb.toLocaleString('de-DE')} Gebäude · ${Math.round(dreiecke).toLocaleString('de-DE')} Dreiecke\n` +
+      `${modell.anzahlGeb.toLocaleString('de-DE')} Gebäude plastisch` + (modell.anzahlFlach ? ` · ${modell.anzahlFlach.toLocaleString('de-DE')} flach` : '') + ` · ${Math.round(dreiecke).toLocaleString('de-DE')} Dreiecke\n` +
       `Modell: ${modell.modellMm} × ${modell.modellMm} mm, Höhe max. ${modell.maxH.toFixed(1)} mm` + demInfo +
       (lod2Daten.length ? `\nLoD2: ${modell.anzahlLod2.toLocaleString('de-DE')} amtliche Gebäude im Ausschnitt` : ''));
   } catch (err) {
     status('Fehler: ' + err.message + (/Overpass/.test(err.message) ? '\nIn einer Minute erneut versuchen oder Ausschnitt verkleinern.' : ''), true);
   } finally { $('erzeugen').disabled = false; }
 };
+
+/* ---------- Gebäude-Auswahl und eigene Rechtecke ---------- */
+// A.wahl: id → { name, hoehe, dach, dachH, quer }  ·  A.rechtecke: [{ id, a, b, dreh, hoehe, dach, dachH, quer }]
+const A = { wahl:{}, rechtecke:[], nurMarkiert:false, flachH:0.6 };
+try { Object.assign(A, JSON.parse(localStorage.getItem('fmlCityAuswahl') || '{}')); } catch (err) { /* ohne Speicher */ }
+const speichernA = () => { try { localStorage.setItem('fmlCityAuswahl', JSON.stringify(A)); } catch (err) { /* egal */ } };
+$('nurMarkiert').checked = !!A.nurMarkiert; $('flachH').value = A.flachH;
+$('nurMarkiert').onchange = () => { A.nurMarkiert = $('nurMarkiert').checked; speichernA(); geaendert(); };
+$('flachH').onchange = () => { A.flachH = Math.max(0.2, zahl('flachH')); speichernA(); geaendert(); };
+
+// Ecken eines Rechtecks (lat/lon), gedreht um seine Mitte
+function rechteckEcken(r) {
+  const la = (r.a[0]+r.b[0])/2, lo = (r.a[1]+r.b[1])/2;
+  const hx = Math.abs(r.b[1]-r.a[1])/2*mLon(la), hy = Math.abs(r.b[0]-r.a[0])/2*M_LAT;
+  const w = (r.dreh || 0)*Math.PI/180, c = Math.cos(w), s = Math.sin(w);
+  return [[-hx,-hy],[hx,-hy],[hx,hy],[-hx,hy]].map(([x,y]) => [la + (x*s + y*c)/M_LAT, lo + (x*c - y*s)/mLon(la)]);
+}
+
+let modus = '', ersterPunkt = null;
+const umrissLayer = L.layerGroup().addTo(karte), punktLayer = L.layerGroup().addTo(karte);
+const STIL = { aus:{ color:'#555', weight:1, fillColor:'#999', fillOpacity:0.15 }, an:{ color:'#d81e1e', weight:2, fillColor:'#d81e1e', fillOpacity:0.45 },
+  rechteck:{ color:'#d81e1e', weight:2, dashArray:'5 4', fillColor:'#d81e1e', fillOpacity:0.35 } };
+
+function umrisseZeichnen() {
+  umrissLayer.clearLayers();
+  const zeigen = modus === 'wahl' || modus === 'rechteck' || Object.keys(A.wahl).length || A.rechtecke.length;
+  if (modell && modell.umrisse && zeigen) for (const u of modell.umrisse) {
+    const an = !!A.wahl[u.id];
+    if (!an && modus !== 'wahl') continue; // außerhalb des Auswahlmodus nur Markierte zeigen
+    const p = L.polygon(u.ll, { ...(an ? STIL.an : STIL.aus), bubblingMouseEvents:false });
+    p.on('click', e => {
+      if (modus === 'rechteck') return rechteckKlick(e.latlng);
+      if (modus !== 'wahl') return;
+      if (A.wahl[u.id]) delete A.wahl[u.id];
+      else A.wahl[u.id] = { name: u.name, quelle: u.quelle, hoehe:null, dach:'auto', dachH:null, quer:false };
+      speichernA(); umrisseZeichnen(); listeZeigen(); geaendert();
+    });
+    p.addTo(umrissLayer);
+  }
+  for (const r of A.rechtecke) {
+    const p = L.polygon(rechteckEcken(r), { ...STIL.rechteck, bubblingMouseEvents:false });
+    p.on('click', e => { if (modus === 'rechteck') rechteckKlick(e.latlng); else { const z = document.getElementById('z_' + r.id); if (z) z.scrollIntoView({ behavior:'smooth', block:'center' }); } });
+    p.addTo(umrissLayer);
+  }
+}
+function rechteckKlick(ll) {
+  if (!ersterPunkt) {
+    ersterPunkt = [ll.lat, ll.lng];
+    L.circleMarker(ll, { radius:6, color:'#d81e1e', fillOpacity:1 }).addTo(punktLayer);
+    $('modusHinweis').textContent = 'Jetzt die gegenüberliegende Ecke antippen.';
+    return;
+  }
+  const r = { id:'R' + Date.now().toString(36), a:ersterPunkt, b:[ll.lat, ll.lng], dreh:0, hoehe:8, dach:'sattel', dachH:null, quer:false };
+  ersterPunkt = null; punktLayer.clearLayers();
+  A.rechtecke.push(r); speichernA(); umrisseZeichnen(); listeZeigen(); geaendert();
+  $('modusHinweis').textContent = 'Rechteck angelegt. Nächstes Rechteck: erste Ecke antippen.';
+}
+karte.on('click', e => { if (modus === 'rechteck') rechteckKlick(e.latlng); });
+
+function modusSetzen(m) {
+  modus = m; ersterPunkt = null; punktLayer.clearLayers();
+  document.querySelectorAll('.werkzeug button').forEach(b => b.classList.toggle('an', b.dataset.m === m));
+  $('modusHinweis').textContent = m === 'wahl' ? (modell ? 'Gebäude antippen = plastisch markieren (rot). Nochmal antippen = abwählen.' : 'Zuerst „Modell erzeugen“, dann erscheinen hier die Gebäude.')
+    : m === 'rechteck' ? 'Erste Ecke des Rechtecks antippen.' : '';
+  $('modusHinweis').style.display = m ? 'block' : 'none';
+  umrisseZeichnen();
+}
+document.querySelector('.werkzeug').addEventListener('click', e => { const b = e.target.closest('button'); if (b) modusSetzen(modus === b.dataset.m ? '' : b.dataset.m); });
+
+// Liste der markierten Gebäude und Rechtecke mit Eingabefeldern
+function feld(text, kind) { const l = document.createElement('label'); const s = document.createElement('span'); s.textContent = text; l.append(s, kind); return l; }
+function zahlFeld(wert, ph, aendern) {
+  const i = document.createElement('input'); i.type = 'number'; i.step = '0.5'; i.min = '0'; i.placeholder = ph;
+  if (wert != null) i.value = wert;
+  i.onchange = () => { const v = parseFloat(i.value); aendern(isFinite(v) && v > 0 ? v : null); };
+  return i;
+}
+function dachFeld(wert, mitAuto, aendern) {
+  const s = document.createElement('select');
+  for (const [v, t] of [...(mitAuto ? [['auto','automatisch']] : []), ['flach','Flachdach'], ['sattel','Satteldach'], ['walm','Walmdach'], ['zelt','Zeltdach']]) {
+    const o = document.createElement('option'); o.value = v; o.textContent = t; if (v === wert) o.selected = true; s.append(o); }
+  s.onchange = () => aendern(s.value);
+  return s;
+}
+function hakenFeld(wert, aendern) { const i = document.createElement('input'); i.type = 'checkbox'; i.checked = !!wert; i.onchange = () => aendern(i.checked); return i; }
+function listeZeigen() {
+  const box = $('auswahlListe'); box.innerHTML = '';
+  const ids = Object.keys(A.wahl);
+  $('auswahlZahl').textContent = `${ids.length} markiert · ${A.rechtecke.length} Rechteck(e)`;
+  const karteBlock = (titel, id) => { const d = document.createElement('div'); d.className = 'eintrag'; d.id = 'z_' + id; const b = document.createElement('b'); b.textContent = titel; d.append(b); box.append(d); return d; };
+  const neu = () => { speichernA(); geaendert(); };
+  for (const id of ids) {
+    const w = A.wahl[id], d = karteBlock((w.name || 'Gebäude') + (w.quelle === 'LoD2' ? ' (LoD2, gemessen)' : ''), id);
+    if (w.quelle !== 'LoD2') {
+      d.append(feld('Höhe gesamt (m)', zahlFeld(w.hoehe, 'auto', v => { w.hoehe = v; neu(); })),
+        feld('Dachform', dachFeld(w.dach, true, v => { w.dach = v; neu(); })),
+        feld('Dachhöhe (m)', zahlFeld(w.dachH, 'auto', v => { w.dachH = v; neu(); })),
+        feld('First quer', hakenFeld(w.quer, v => { w.quer = v; neu(); })));
+    } else { const h = document.createElement('div'); h.className = 'hinweis'; h.textContent = 'Form aus der Messung – wird plastisch gedruckt.'; d.append(h); }
+    const x = document.createElement('button'); x.textContent = 'Abwählen';
+    x.onclick = () => { delete A.wahl[id]; neu(); umrisseZeichnen(); listeZeigen(); }; d.append(x);
+  }
+  A.rechtecke.forEach((r, i) => {
+    const d = karteBlock('Eigenes Rechteck ' + (i+1), r.id);
+    d.append(feld('Höhe gesamt (m)', zahlFeld(r.hoehe, '8', v => { r.hoehe = v || 8; neu(); })),
+      feld('Dachform', dachFeld(r.dach, false, v => { r.dach = v; neu(); })),
+      feld('Dachhöhe (m)', zahlFeld(r.dachH, 'auto', v => { r.dachH = v; neu(); })),
+      feld('First quer', hakenFeld(r.quer, v => { r.quer = v; neu(); })),
+      feld('Drehung (°)', (() => { const f = zahlFeld(r.dreh || null, '0', v => { r.dreh = v || 0; neu(); umrisseZeichnen(); }); f.min = '-180'; f.step = '1'; f.onchange = () => { r.dreh = parseFloat(f.value) || 0; neu(); umrisseZeichnen(); }; return f; })()));
+    const x = document.createElement('button'); x.textContent = 'Löschen';
+    x.onclick = () => { A.rechtecke = A.rechtecke.filter(q => q !== r); neu(); umrisseZeichnen(); listeZeigen(); }; d.append(x);
+  });
+}
+$('auswahlLeeren').onclick = () => { A.wahl = {}; A.rechtecke = []; speichernA(); umrisseZeichnen(); listeZeigen(); geaendert(); };
+function geaendert() { if (modell) status('Auswahl geändert – „Modell erzeugen“ übernimmt die Änderung (Kartendaten werden nicht neu geladen).'); }
+listeZeigen();
 
 /* ---------- Export ---------- */
 function speichern(blob, name) {
